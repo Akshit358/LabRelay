@@ -78,9 +78,9 @@ it("takes a paper form all the way to a doctor outside, by link and code", async
 
 it("sends real messages only to the test address, and never shows the link or the code", async () => {
   const sent: { url: string; body: string }[] = [], real = globalThis.fetch;
-  globalThis.fetch = (async (url: any, init: any) => { sent.push({ url: String(url), body: String(init.body) }); return Response.json({ status: /Code=123456/.test(init.body) ? "approved" : "pending" }); }) as typeof fetch;
+  globalThis.fetch = (async (url: any, init: any) => { sent.push({ url: String(url), body: String(init.body) }); return Response.json({ services: [{ sid: "VAtest" }], status: /Code=123456/.test(init.body) ? "approved" : "pending" }); }) as typeof fetch;
   try {
-    const live = createApp(db, "x".repeat(40), outsideWorld({ RESEND_API_KEY: "k", SITE_URL: "https://site.test", TEST_EMAILS: "Me@site.test", TWILIO_ACCOUNT_SID: "a", TWILIO_AUTH_TOKEN: "b", TWILIO_VERIFY_SERVICE: "c", TEST_PHONE: "+61400000123" }));
+    const live = createApp(db, "x".repeat(40), outsideWorld({ RESEND_API_KEY: "k", SITE_URL: "https://site.test", TEST_EMAILS: "Me@site.test", TWILIO_ACCOUNT_SID: "a", TWILIO_AUTH_TOKEN: "b", TEST_PHONE: "+61400000123" }));
     const go = async (path: string, token: string, body: unknown) => { const r = await live.request(`/api${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, json: (await r.json()) as any }; };
     const t = await start(), id = await finished(t);
     expect((await go(`/specimens/${id}/email`, t, { email: "stranger@else.test" })).status).toBe(403);
@@ -91,6 +91,7 @@ it("sends real messages only to the test address, and never shows the link or th
     expect((await go("/link/code", "", { token: link })).json).toEqual({ phone: "the phone ending in 123", code: null });
     expect((await go("/link/open", "", { token: link, code: "999999" })).status).toBe(403);
     expect((await go("/link/open", "", { token: link, code: "123456" })).json.labNo).toMatch(/^TEST-/);
+    expect(sent.map((x) => x.url)).toContain("https://verify.twilio.com/v2/Services/VAtest/VerificationCheck");
     // A link that was only shown on screen must never text the real phone.
     const before = sent.length, k = (await go(`/specimens/${id}/link`, t, {})).json;
     expect((await go("/link/code", "", { token: k.token })).json.code).toMatch(/^\d{6}$/);

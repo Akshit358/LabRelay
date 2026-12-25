@@ -52,7 +52,7 @@ On Vercel, `scripts/build-vercel.mjs` picks the version. With `POSTGRES_URL` or 
 | `TEST_EMAILS` | The only addresses it may email |
 | `RESEND_API_KEY` | From resend.com |
 | `TEST_PHONE` | The only phone it may text, like +61400000000 |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE` | From twilio.com, using Twilio Verify |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | From twilio.com, using Twilio Verify |
 
 ## What it doesn't do yet
 
