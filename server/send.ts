@@ -48,6 +48,7 @@ export function outsideWorld(raw: Settings): Outside {
     const headers = { Authorization: `Basic ${Buffer.from(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" };
     texts = {
       phone: `the phone ending in ${to.slice(-3)}`,
+      ready: () => base().then(() => true, () => false),
       async send() { if (!(await call(`${await base()}/Verifications`, headers, new URLSearchParams({ To: to, Channel: "sms" }).toString()))) throw new Problem(502, "The text didn't go out. Please try again in a minute."); },
       check: async (code) => (await call(`${await base()}/VerificationCheck`, headers, new URLSearchParams({ To: to, Code: code }).toString()))?.status === "approved",
     };

@@ -29,7 +29,7 @@ export function createApp(db: Db, secret: string, outside: Outside = {}) {
   });
   app.use(async (c, next) => { await next(); c.header("Cache-Control", "no-store"); });
 
-  app.get("/health", async (c) => { await db.query("select 1"); return c.json({ ok: true }); });
+  app.get("/health", async (c) => { await db.query("select 1"); return c.json({ ok: true, email: Boolean(outside.emails), text: (await outside.texts?.ready?.()) ?? false }); });
 
   app.post("/start", async (c) => {
     await db.query("delete from sandboxes where last_tick < now() - interval '1 day'");

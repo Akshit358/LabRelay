@@ -266,7 +266,7 @@ export async function setLink(lab: Lab, change: { lab_link?: boolean; clinic_lin
 
 const NO_LINK = "That link and code don't match, or the link has ended.";
 /** Texts and checks codes through a phone service. Without one, the demo shows the code on screen. */
-export interface Texts { phone: string; send(): Promise<void>; check(code: string): Promise<boolean> }
+export interface Texts { phone: string; send(): Promise<void>; check(code: string): Promise<boolean>; ready?(): Promise<boolean> }
 const BY_TEXT = "by text"; // stands in for the hash when the phone service holds the code
 
 async function withLink<T>(db: Db, token: string, work: (lab: Lab, l: Row, s: Row) => Promise<T | string>) {
