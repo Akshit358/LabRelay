@@ -19,10 +19,10 @@ Everything in it is made up: patients, clinics and results. It is a demonstratio
 |---|---|---|
 | Engine | TypeScript: queue, retries, alerts, links, audit | `engine/` |
 | Messages | HL7 v2 (ORU^R01 and ACK) into the lab, FHIR R4 DiagnosticReport out | `engine/hl7.ts`, `engine/fhir.ts` |
-| API | Hono, signed sessions, one private lab for each visitor | `api/` |
-| Servers | Node, plus an MLLP listener for HL7 over TCP | `server/` |
+| API | Hono, signed sessions, one private lab for each visitor | `server/app.ts` |
+| Servers | Node, a Vercel function, and an MLLP listener for HL7 over TCP | `server/` |
 | Screens | React and Vite | `web/` |
-| Database | Postgres. The preview build runs the same code on PGlite, inside the page | `engine/schema.ts` |
+| Database | Postgres. The preview build runs the same code on PGlite, inside the page | `engine/schema.ts`, `migrations/` |
 
 ## Run it
 

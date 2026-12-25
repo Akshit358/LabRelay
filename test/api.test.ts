@@ -1,6 +1,6 @@
 import net from "node:net";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createApp } from "../api/app.ts";
+import { createApp } from "../server/app.ts";
 import type { Db } from "../engine/db.ts";
 import { buildOru } from "../engine/hl7.ts";
 import { createLab, inLab, run } from "../engine/lab.ts";

@@ -3,3 +3,4 @@ dist
 dist-demo
 public-demo
 .env
+.vercel

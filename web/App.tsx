@@ -13,7 +13,7 @@ export function App() {
   const [board, setBoard] = useState<Board | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [tour, setTour] = useState<number | null>(null);
-  const [oops, setOops] = useState("");
+  const [oops, setOops] = useState(""), [away, setAway] = useState(false);
   const busy = useRef(false), visitor = useRef(linkInUrl());
 
   const refresh = useCallback(async () => {
@@ -32,8 +32,11 @@ export function App() {
   })(); }, [refresh]);
   useEffect(() => {
     if (ready !== "yes" || visitor.current) return;
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 1200);
-    return () => clearInterval(t);
+    let touched = Date.now();
+    const touch = () => { touched = Date.now(); setAway(false); };
+    const t = setInterval(() => { if (document.hidden) return; if (Date.now() - touched > 10 * 60_000) setAway(true); else refresh(); }, 1200);
+    for (const e of ["pointerdown", "pointermove", "keydown", "scroll"]) addEventListener(e, touch, { passive: true });
+    return () => { clearInterval(t); for (const e of ["pointerdown", "pointermove", "keydown", "scroll"]) removeEventListener(e, touch); };
   }, [ready, refresh]);
 
   if (visitor.current && ready === "yes") return <main className="solo"><OpenLink token={visitor.current} /></main>;
@@ -52,6 +55,7 @@ export function App() {
         <option value="scientist">a lab scientist</option><option value="it">Lab IT</option>{CLINICS.map(([id, n]) => <option key={id} value={`clinic:${id}`}>a doctor at {n}</option>)}</select></label>
       {board.role !== "clinic" && <button type="button" className="quiet" onClick={() => setPanel({ kind: "audit" })}>Audit log</button>}
     </header>
+    {away && <p className="oops" role="status">Paused while you were away. Move or tap to carry on.</p>}
     {oops && <p className="oops" role="alert">{oops}</p>}
     {board.role === "clinic" ? <Inbox board={board} onOpen={open} /> : <main>
       <div className="stage" id="top">

@@ -1,7 +1,7 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
-import { createApp } from "../api/app.ts";
+import { createApp } from "./app.ts";
 import { SCHEMA } from "../engine/schema.ts";
 import { postgres } from "./pg.ts";
 

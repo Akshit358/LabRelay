@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { createApp } from "../api/app.ts";
+import { createApp } from "../server/app.ts";
 import { randomToken } from "../engine/crypto.ts";
 import type { Db } from "../engine/db.ts";
 import { SCHEMA } from "../engine/schema.ts";
