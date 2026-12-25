@@ -265,8 +265,9 @@ export async function setLink(lab: Lab, change: { lab_link?: boolean; clinic_lin
 }
 
 const NO_LINK = "That link and code don't match, or the link has ended.";
-/** Texts and checks codes through a phone service. Without one, the demo shows the code on screen. */
-export interface Texts { phone: string; send(): Promise<void>; check(code: string): Promise<boolean>; ready?(): Promise<boolean> }
+/** Sends and checks codes through a phone service, by text or by call. Without one, the demo shows the code on screen. */
+export type How = "text" | "call";
+export interface Texts { phone: string; send(): Promise<How>; check(code: string): Promise<boolean>; ready?(): Promise<boolean> }
 const BY_TEXT = "by text"; // stands in for the hash when the phone service holds the code
 
 async function withLink<T>(db: Db, token: string, work: (lab: Lab, l: Row, s: Row) => Promise<T | string>) {
@@ -293,8 +294,12 @@ export async function sendCode(db: Db, token: string, texts?: Texts) {
     await lab.audit("Asked for a code", s.lab_no);
     return real ? { phone: texts.phone, code: null } : { phone: "the clinic's phone", code };
   });
-  if (out.code === null) await texts!.send();
-  return out;
+  if (out.code !== null) return { ...out, how: "text" as How };
+  try { return { ...out, how: await texts!.send() }; } catch (e) {
+    // Nothing reached the phone, so it doesn't count against the link.
+    await db.query("update links set codes_sent=greatest(codes_sent-1, 0), code_hash=null, code_until=null where token_hash=$1", [await sha256(token)]);
+    throw e;
+  }
 }
 
 /** Opening needs both halves: the link (sent by email) and the code (sent to the phone). Five wrong codes end the link. */

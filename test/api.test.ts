@@ -88,7 +88,7 @@ it("sends real messages only to the test address, and never shows the link or th
     expect((await go(`/specimens/${id}/email`, t, { email: "me@site.test" })).json).toEqual({ ok: true });
     expect(sent[0]!.body).not.toMatch(/ Example|growth|coli/);
     const link = /#open-([\w-]+)/.exec(sent[0]!.body)![1]!;
-    expect((await go("/link/code", "", { token: link })).json).toEqual({ phone: "the phone ending in 123", code: null });
+    expect((await go("/link/code", "", { token: link })).json).toEqual({ phone: "the phone ending in 123", code: null, how: "text" });
     expect((await go("/link/open", "", { token: link, code: "999999" })).status).toBe(403);
     expect((await go("/link/open", "", { token: link, code: "123456" })).json.labNo).toMatch(/^TEST-/);
     expect(sent.map((x) => x.url)).toContain("https://verify.twilio.com/v2/Services/VAtest/VerificationCheck");
@@ -96,6 +96,28 @@ it("sends real messages only to the test address, and never shows the link or th
     const before = sent.length, k = (await go(`/specimens/${id}/link`, t, {})).json;
     expect((await go("/link/code", "", { token: k.token })).json.code).toMatch(/^\d{6}$/);
     expect(sent).toHaveLength(before);
+  } finally { globalThis.fetch = real; }
+});
+
+it("calls the phone when texts are refused, and doesn't count a code that never went out", async () => {
+  const real = globalThis.fetch, asked: string[] = []; let link = "", calls = true;
+  globalThis.fetch = (async (url: any, init: any) => {
+    const body = String(init.body ?? ""), channel = /Channel=(\w+)/.exec(body)?.[1];
+    if (String(url).includes("resend")) link = /#open-([\w-]+)/.exec(body)![1]!;
+    if (channel) { asked.push(channel); if (channel === "sms" || !calls) return Response.json({ code: 60250 }, { status: 403 }); }
+    return Response.json({ services: [{ sid: "VAtest" }], status: "approved" });
+  }) as typeof fetch;
+  try {
+    const t = await start(), id = await finished(t);
+    const live = createApp(db, "x".repeat(40), outsideWorld({ NODE_ENV: "test", RESEND_API_KEY: "k", SITE_URL: "https://site.test", TEST_EMAILS: "me@site.test", TWILIO_ACCOUNT_SID: "a", TWILIO_AUTH_TOKEN: "b", TEST_PHONE: "+61400000123" }));
+    const go = async (path: string, token: string, body: unknown) => { const r = await live.request(`/api${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, json: (await r.json()) as any }; };
+    await go(`/specimens/${id}/email`, t, { email: "me@site.test" });
+    calls = false;
+    for (let i = 0; i < 7; i++) expect((await go("/link/code", "", { token: link })).status).toBe(502);
+    calls = true; asked.length = 0;
+    expect((await go("/link/code", "", { token: link })).json.how).toBe("call");
+    expect(asked).toEqual(["sms", "call"]);
+    expect((await go("/link/open", "", { token: link, code: "123456" })).status).toBe(200);
   } finally { globalThis.fetch = real; }
 });
 

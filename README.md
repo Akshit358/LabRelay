@@ -54,6 +54,8 @@ On Vercel, `scripts/build-vercel.mjs` picks the version. With `POSTGRES_URL` or 
 | `TEST_PHONE` | The only phone it may text, like +61400000000 |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | From twilio.com, using Twilio Verify |
 
+Twilio refuses to text Australian phones until the account has a registered business. When that happens, the site phones instead and Twilio reads the code out. `CODES_BY=call` skips the text.
+
 ## What it doesn't do yet
 
 - Choosing a role stands in for signing in. A real version needs staff accounts with two-step sign-in.

@@ -38,7 +38,7 @@ export function outsideWorld(raw: Settings): Outside {
     const to = env.TEST_PHONE;
     // Says what is wrong without ever writing the token itself to the log.
     if (env.NODE_ENV !== "test" && !/^[0-9a-f]{32}$/.test(env.TWILIO_AUTH_TOKEN)) console.warn(`TWILIO_AUTH_TOKEN doesn't look like an auth token: expected 32 characters of 0-9 and a-f, got ${env.TWILIO_AUTH_TOKEN.length}`);
-    let service = env.TWILIO_VERIFY_SERVICE;
+    let service = env.TWILIO_VERIFY_SERVICE, noTexts = env.CODES_BY === "call";
     /** Twilio makes a Verify service with a new account, so ask for it once instead of making someone copy its ID. */
     const base = async () => {
       service ??= ((await call("https://verify.twilio.com/v2/Services?PageSize=1", headers))?.services as { sid: string }[] | undefined)?.[0]?.sid;
@@ -49,7 +49,15 @@ export function outsideWorld(raw: Settings): Outside {
     texts = {
       phone: `the phone ending in ${to.slice(-3)}`,
       ready: () => base().then(() => true, () => false),
-      async send() { if (!(await call(`${await base()}/Verifications`, headers, new URLSearchParams({ To: to, Channel: "sms" }).toString()))) throw new Problem(502, "The text didn't go out. Please try again in a minute."); },
+      // Twilio won't text Australian phones for an account with no registered business (its error 60250), but it can call them.
+      async send() {
+        const by = async (channel: string) => Boolean(await call(`${await base()}/Verifications`, headers, new URLSearchParams({ To: to, Channel: channel }).toString()));
+        if (!noTexts && (await by("sms"))) return "text";
+        noTexts = true;
+        if (await by("call")) return "call";
+        noTexts = false;
+        throw new Problem(502, "The code didn't go out, by text or by call. Please try again in a minute.");
+      },
       check: async (code) => (await call(`${await base()}/VerificationCheck`, headers, new URLSearchParams({ To: to, Code: code }).toString()))?.status === "approved",
     };
   }

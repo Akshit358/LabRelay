@@ -148,7 +148,7 @@ function SampleView({ id, board, act, oops, showLink, touring }: { id: string; b
       {board.role === "clinic" && d.stage === "delivered" && <button type="button" className="main" onClick={() => doIt("/read")}>I’ve read this</button>}
     </div>}
     {lab && linked && board.send.email && !touring && <form className="mail" onSubmit={async (e) => { e.preventDefault(); if (await doIt("/email", { email: mail })) setMailed(true); }}>
-      <h3>Send it for real</h3>{mailed ? <p className="verdict good" role="status">Sent. Open the email on your phone. {board.send.text ? "You’ll get the code by text when you open it." : "Text messages aren’t set up yet, so the code will show on the page."}</p>
+      <h3>Send it for real</h3>{mailed ? <p className="verdict good" role="status">Sent. Open the email on your phone. {board.send.text ? "You’ll get the code on your phone when you open it, by text or by a call." : "Text messages aren’t set up yet, so the code will show on the page."}</p>
         : <><label htmlFor="mail">Test email address</label><input id="mail" type="email" autoComplete="email" value={mail} onChange={(e) => setMail(e.target.value)} required /><button>Email the secure link</button></>}</form>}
     <h3>Its story so far</h3>
     <ol className="feed">{d.events.map((e, i) => <li key={i} className={e.tone}><time>{time(e.at)}</time><span>{e.text}</span></li>)}</ol>
@@ -187,14 +187,14 @@ function ClinicPhone({ token, clinic }: { token: string; clinic: string }) {
 }
 /** Step one was having the link. Step two is a code sent to the clinic's phone. */
 function OpenLink({ token }: { token: string }) {
-  const [sent, setSent] = useState<{ phone: string; code: string | null } | null>(null), [code, setCode] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [card, setCard] = useState<Record<string, string> | null>(null);
+  const [sent, setSent] = useState<{ phone: string; code: string | null; how: "text" | "call" } | null>(null), [code, setCode] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [card, setCard] = useState<Record<string, string> | null>(null);
   const go = async (work: () => Promise<void>) => { setBusy(true); setErr(""); try { await work(); } catch (x) { setErr((x as Error).message); } setBusy(false); };
   const ask = () => go(async () => { setSent(await api("/link/code", { token })); setCode(""); });
   if (card) return <><h2>{card.patient}</h2><p>{card.test}, {card.labNo}<br />For {card.doctor}, {card.clinic}</p><p className={`result ${card.flag}`}><small>{card.flag === "critical" ? "Critical result" : card.flag === "abnormal" ? "Abnormal result" : "Normal result"}</small>{card.result}</p><p className="verdict good" role="status">The lab can see that you’ve opened this.</p></>;
   const bad = err && <p className="verdict bad" role="alert">{err}</p>;
-  if (!sent) return <><h2>Is it really you?</h2><p>To open this result, we’ll send a six-digit code to the phone number the lab has for your clinic.</p><button type="button" className="main" disabled={busy} onClick={ask}>Text me a code</button>{bad}</>;
+  if (!sent) return <><h2>Is it really you?</h2><p>To open this result, we’ll send a six-digit code to the phone number the lab has for your clinic, by text or by a phone call.</p><button type="button" className="main" disabled={busy} onClick={ask}>Send me a code</button>{bad}</>;
   return <form onSubmit={(e) => { e.preventDefault(); go(async () => setCard(await api("/link/open", { token, code }))); }}>
-    <h2>Enter your code</h2>{sent.code ? <div className="bubble"><small>Text message to the clinic’s phone (shown here for the demo)</small>Your lab code is <b className="code">{sent.code.slice(0, 3)} {sent.code.slice(3)}</b>. It works for 10 minutes.</div> : <p>We sent a text to {sent.phone}. The code works for 10 minutes.</p>}
+    <h2>Enter your code</h2>{sent.code ? <div className="bubble"><small>Text message to the clinic’s phone (shown here for the demo)</small>Your lab code is <b className="code">{sent.code.slice(0, 3)} {sent.code.slice(3)}</b>. It works for 10 minutes.</div> : sent.how === "call" ? <p>We’re calling {sent.phone} now. Pick up and listen for the code, then type it here. It works for 10 minutes.</p> : <p>We sent a text to {sent.phone}. The code works for 10 minutes.</p>}
     <label htmlFor="code">Six-digit code</label><input id="code" inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code} onChange={(e) => setCode(e.target.value)} required />
     <div className="acts"><button className="main" disabled={busy}>Show the result</button><button type="button" className="quiet" disabled={busy} onClick={ask}>Send a new code</button></div>{bad}</form>;
 }
