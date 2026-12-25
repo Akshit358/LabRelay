@@ -13,28 +13,36 @@ export const TESTS: Record<string, Test> = {
     { text: "No virus detected", flag: "normal", weight: 4 }, { text: "Influenza A detected", flag: "abnormal", weight: 3 }, { text: "RSV detected", flag: "abnormal", weight: 1 }] },
 };
 
-export type Delivery = "hospital" | "electronic" | "link";
-export interface Clinic { id: string; name: string; delivery: Delivery; weight: number }
+/**
+ * Two kinds of sender. Inside the hospital, doctors order on its computer system and read results there.
+ * Outside clinics have no access to that system: they send a paper form with the sample, and get the result by secure link.
+ */
+export interface Clinic { id: string; name: string; inside: boolean; weight: number }
 export const CLINICS: Record<string, Clinic> = {
-  ward: { id: "ward", name: "Ward 4, Example Hospital", delivery: "hospital", weight: 4 },
-  banksia: { id: "banksia", name: "Banksia Street Clinic", delivery: "electronic", weight: 3 },
-  wattle: { id: "wattle", name: "Wattle Family Practice", delivery: "electronic", weight: 2 },
-  ironbark: { id: "ironbark", name: "Ironbark Rural Clinic", delivery: "link", weight: 2 },
+  ward: { id: "ward", name: "Ward 4", inside: true, weight: 3 },
+  ed: { id: "ed", name: "Emergency", inside: true, weight: 3 },
+  banksia: { id: "banksia", name: "Banksia Street Clinic", inside: false, weight: 2 },
+  wattle: { id: "wattle", name: "Wattle Family Practice", inside: false, weight: 2 },
+  ironbark: { id: "ironbark", name: "Ironbark Rural Clinic", inside: false, weight: 2 },
 };
+export const DOCTORS = ["Dr Nguyen", "Dr Patel", "Dr Walsh", "Dr Okafor", "Dr Rossi", "Dr Haddad"];
 
 export const FIRST_NAMES = ["Priya", "Jack", "Mei", "Omar", "Ruby", "Tomas", "Aisha", "Noah", "Grace", "Minh", "Ella", "Ravi", "Sofia", "Leo", "Hana", "Finn", "Zara", "Arjun"];
 
-export const STAGES = ["received", "testing", "sending", "checking", "delivering", "delivered", "read"] as const;
+/** Outside samples start at "form" (paper, waiting to be typed in). Inside ones start at "ordered". Both meet at "received". */
+export const STAGES = ["form", "ordered", "received", "testing", "sending", "checking", "delivering", "delivered", "read"] as const;
 export type Stage = (typeof STAGES)[number];
 
 /** Minutes a result may sit in each stage before somebody is told. */
-export const LIMITS: Partial<Record<Stage, number>> = { received: 12, sending: 5, checking: 12, delivering: 6 };
+export const LIMITS: Partial<Record<Stage, number>> = { form: 12, ordered: 15, received: 12, sending: 5, checking: 12, delivering: 6 };
 export const readLimit = (flag: Flag | null, urgent: boolean) => (flag === "critical" ? 8 : urgent ? 25 : 60);
 
 export const TELL: Record<Stage, string[]> = {
-  received: ["Specimen reception"], testing: ["Bench scientist"], sending: ["Lab IT", "Lab IT on call"], checking: ["Senior scientist"],
-  delivering: ["Lab IT", "Lab IT on call"], delivered: ["The treating doctor", "The clinic front desk", "Lab staff, to phone the clinic"], read: [],
+  form: ["Specimen reception"], ordered: ["The ward, to send the sample"], received: ["Bench scientist"], testing: ["Bench scientist"], sending: ["Lab IT", "Lab IT on call"], checking: ["Senior scientist"],
+  delivering: ["Lab IT", "Lab IT on call"], delivered: ["The treating doctor", "The front desk", "Lab staff, to phone the doctor"], read: [],
 };
 export const ESCALATE_EVERY = 10;
-export const LINK_MINUTES = 24 * 60;
+export const LINK_HOURS = 24; // real hours: a link someone emailed must end even if nobody is watching the demo clock
+export const CODE_MINUTES = 10;
+export const MAX_CODES = 5;
 export const MAX_WRONG_CODES = 5;

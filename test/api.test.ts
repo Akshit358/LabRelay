@@ -4,6 +4,7 @@ import { createApp } from "../server/app.ts";
 import type { Db } from "../engine/db.ts";
 import { buildOru } from "../engine/hl7.ts";
 import { createLab, inLab, run } from "../engine/lab.ts";
+import { outsideWorld } from "../server/send.ts";
 import { mllpServer } from "../server/mllp.ts";
 import { testDb } from "./db.ts";
 
@@ -31,16 +32,17 @@ describe("who can see what", () => {
     for (const s of b.specimens) expect(JSON.stringify((await call(`/specimens/${s.id}`, it_)).json)).not.toMatch(/ Example"|growth|detected|POSITIVE|aureus|coli/);
   });
   it("shows a clinic only its own delivered results", async () => {
-    const t = await start(), c = await as(t, "clinic", "banksia");
-    await inLab(db, labOf(t), "Tester", (l) => run(l, 60));
+    const t = await start(), c = await as(t, "clinic", "ward");
+    await inLab(db, labOf(t), "Tester", (l) => run(l, 90));
     const mine = (await call("/board", c)).json.specimens;
     expect(mine.length).toBeGreaterThan(0);
-    expect(mine.every((s: any) => s.clinic === "Banksia Street Clinic" && ["delivered", "read"].includes(s.stage))).toBe(true);
-    const other = (await call("/board", t)).json.specimens.find((s: any) => s.clinic !== "Banksia Street Clinic");
+    expect(mine.every((s: any) => s.clinic === "Ward 4" && ["delivered", "read"].includes(s.stage))).toBe(true);
+    const other = (await call("/board", t)).json.specimens.find((s: any) => s.clinic !== "Ward 4");
     expect((await call(`/specimens/${other.id}`, c)).status).toBe(404);
     expect((await call(`/specimens/${other.id}/release`, c, {})).status).toBe(403);
     expect((await call("/audit", c)).status).toBe(403);
   });
+  it("gives outside clinics no way to sign in", async () => expect((await call("/role", await start(), { role: "clinic", clinic: "banksia" })).status).toBe(400));
   it("keeps sandboxes apart", async () => {
     const a = await start(), b = await start(), s = (await call("/board", a)).json.specimens[0];
     expect((await call(`/specimens/${s.id}`, b)).status).toBe(404);
@@ -58,17 +60,42 @@ it("always accounts for every result", async () => {
   }
 });
 
-it("sends a clinic a link and a separate code, and hears when it's opened", async () => {
-  const t = await start();
-  const id = await inLab(db, labOf(t), "Tester", async (l) => {
-    const sid = await l.arrive({ test: "UMCS", clinic: "ironbark", urgent: false }), s = await l.specimen(sid);
-    Object.assign(s, { result: "No significant growth", flag: "normal", stage: "checking" });
-    await l.release(s, "Tester"); return sid;
-  });
-  const k = (await call(`/specimens/${id}/link`, t, {})).json;
+async function finished(t: string) {
+  const id = (await call("/forms", t, { test: "UMCS", clinic: "ironbark" })).json.id as string;
+  expect((await call(`/specimens/${id}/release`, t, {})).status).toBe(409);
+  await call(`/specimens/${id}/enter`, t, {});
+  await inLab(db, labOf(t), "Tester", (l) => run(l, 30));
+  expect((await call(`/specimens/${id}/release`, t, {})).status).toBe(200);
+  return id;
+}
+it("takes a paper form all the way to a doctor outside, by link and code", async () => {
+  const t = await start(), id = await finished(t), k = (await call(`/specimens/${id}/link`, t, {})).json;
+  const { code } = (await call("/link/code", "", { token: k.token })).json;
   expect((await call("/link/open", "", { token: k.token, code: "1" })).status).toBe(403);
-  expect((await call("/link/open", "", { token: k.token, code: k.code })).json.labNo).toMatch(/^TEST-/);
+  expect((await call("/link/open", "", { token: k.token, code })).json.labNo).toMatch(/^TEST-/);
   expect((await call(`/specimens/${id}`, t)).json.stage).toBe("read");
+});
+
+it("sends real messages only to the test address, and never shows the link or the code", async () => {
+  const sent: { url: string; body: string }[] = [], real = globalThis.fetch;
+  globalThis.fetch = (async (url: any, init: any) => { sent.push({ url: String(url), body: String(init.body) }); return Response.json({ status: /Code=123456/.test(init.body) ? "approved" : "pending" }); }) as typeof fetch;
+  try {
+    const live = createApp(db, "x".repeat(40), outsideWorld({ RESEND_API_KEY: "k", SITE_URL: "https://site.test", TEST_EMAILS: "Me@site.test", TWILIO_ACCOUNT_SID: "a", TWILIO_AUTH_TOKEN: "b", TWILIO_VERIFY_SERVICE: "c", TEST_PHONE: "+61400000123" }));
+    const go = async (path: string, token: string, body: unknown) => { const r = await live.request(`/api${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, json: (await r.json()) as any }; };
+    const t = await start(), id = await finished(t);
+    expect((await go(`/specimens/${id}/email`, t, { email: "stranger@else.test" })).status).toBe(403);
+    expect(sent).toHaveLength(0);
+    expect((await go(`/specimens/${id}/email`, t, { email: "me@site.test" })).json).toEqual({ ok: true });
+    expect(sent[0]!.body).not.toMatch(/ Example|growth|coli/);
+    const link = /#open-([\w-]+)/.exec(sent[0]!.body)![1]!;
+    expect((await go("/link/code", "", { token: link })).json).toEqual({ phone: "the phone ending in 123", code: null });
+    expect((await go("/link/open", "", { token: link, code: "999999" })).status).toBe(403);
+    expect((await go("/link/open", "", { token: link, code: "123456" })).json.labNo).toMatch(/^TEST-/);
+    // A link that was only shown on screen must never text the real phone.
+    const before = sent.length, k = (await go(`/specimens/${id}/link`, t, {})).json;
+    expect((await go("/link/code", "", { token: k.token })).json.code).toMatch(/^\d{6}$/);
+    expect(sent).toHaveLength(before);
+  } finally { globalThis.fetch = real; }
 });
 
 it("catches a changed audit line", async () => {

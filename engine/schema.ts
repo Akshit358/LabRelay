@@ -8,8 +8,8 @@ create table if not exists sandboxes (
 );
 create table if not exists specimens (
   id uuid primary key, sandbox_id uuid not null references sandboxes on delete cascade,
-  lab_no text not null, patient text not null, test text not null, clinic text not null, urgent boolean not null,
-  stage text not null check (stage in ('received','testing','sending','checking','delivering','delivered','read')),
+  lab_no text not null, patient text not null, test text not null, clinic text not null, doctor text not null default '', urgent boolean not null, hold boolean not null default false,
+  stage text not null check (stage in ('form','ordered','received','testing','sending','checking','delivering','delivered','read')),
   stage_since int not null, next_at int, due_at int, logged_at int not null, tested_at int, read_at int, read_by text,
   result text, flag text check (flag in ('normal','abnormal','critical')), via text,
   unique (sandbox_id, lab_no)
@@ -33,7 +33,8 @@ create table if not exists alerts (
 create unique index if not exists alerts_one_open on alerts (specimen_id) where closed_at is null;
 create table if not exists links (
   id uuid primary key, sandbox_id uuid not null references sandboxes on delete cascade, specimen_id uuid not null references specimens on delete cascade,
-  token_hash text not null unique, code_hash text not null, sealed text not null, created_at int not null, expires_at int not null,
+  token_hash text not null unique, code_hash text, code_until timestamptz, codes_sent int not null default 0, sealed text not null,
+  created_at int not null, made_at timestamptz not null default now(), expires_at timestamptz not null default now() + interval '24 hours', emailed boolean not null default false,
   wrong_codes int not null default 0, opened_at int, ended text
 );
 create table if not exists events (

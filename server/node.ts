@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { createApp } from "./app.ts";
 import { SCHEMA } from "../engine/schema.ts";
 import { postgres } from "./pg.ts";
+import { outsideWorld } from "./send.ts";
 
 const url = process.env.DATABASE_URL, secret = process.env.SESSION_SECRET;
 if (!url || !secret || secret.length < 32) throw new Error("Set DATABASE_URL, and a SESSION_SECRET of at least 32 characters");
@@ -17,7 +18,7 @@ web.use(async (c, next) => {
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Referrer-Policy", "no-referrer"); // a secure link must never leak through the Referer header
 });
-web.route("/", createApp(db, secret));
+web.route("/", createApp(db, secret, outsideWorld(process.env)));
 web.use("*", serveStatic({ root: "./dist" }));
 web.get("*", serveStatic({ path: "./dist/index.html" }));
 const port = Number(process.env.PORT ?? 8787);

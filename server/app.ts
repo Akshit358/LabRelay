@@ -3,7 +3,7 @@ import { CLINICS, TESTS } from "../engine/catalog.ts";
 import { readSession, signSession } from "../engine/crypto.ts";
 import type { Db } from "../engine/db.ts";
 import { hidePrivate } from "../engine/hl7.ts";
-import { catchUp, checkAudit, createLab, inLab, openLink, Problem, setLink, type Lab } from "../engine/lab.ts";
+import { catchUp, checkAudit, createLab, inLab, openLink, Problem, sendCode, setLink, type Lab, type Texts } from "../engine/lab.ts";
 
 /** Who may see what is decided here, on the server. The page only ever gets what its role is allowed. */
 export type Role = "scientist" | "it" | "clinic";
@@ -12,7 +12,10 @@ const ACTOR = (s: Session) => (s.role === "scientist" ? "Duty scientist" : s.rol
 type Env = { Variables: { me: Session } };
 const UUID = /^[0-9a-f-]{36}$/;
 
-export function createApp(db: Db, secret: string) {
+/** Real email and text messages. Left out, everything stays on screen. */
+export interface Outside { emails?: { allowed(address: string): boolean; send(address: string, token: string, clinic: string): Promise<void> }; texts?: Texts }
+
+export function createApp(db: Db, secret: string, outside: Outside = {}) {
   const app = new Hono<Env>().basePath("/api");
   const body = async (c: Context) => { const b = await c.req.json().catch(() => null); if (!b || typeof b !== "object") throw new Problem(400, "Send JSON"); return b as Record<string, unknown>; };
   const text = (v: unknown, max = 100) => { if (typeof v !== "string" || !v || v.length > max) throw new Problem(400, "Something is missing"); return v; };
@@ -36,8 +39,9 @@ export function createApp(db: Db, secret: string) {
     return c.json({ token: await token({ lab, role: "scientist" }), role: "scientist" });
   });
 
-  // Opening a link is the one thing a clinic can do without signing in.
-  app.post("/link/open", async (c) => { const b = await body(c); return c.json(await openLink(db, text(b.token), text(b.code, 10).replace(/\D/g, ""))); });
+  // Asking for a code and opening a link are the only things a clinic can do without signing in.
+  app.post("/link/code", async (c) => { const b = await body(c); return c.json(await sendCode(db, text(b.token), outside.texts)); });
+  app.post("/link/open", async (c) => { const b = await body(c); return c.json(await openLink(db, text(b.token), text(b.code, 10).replace(/\D/g, ""), outside.texts)); });
 
   app.use(async (c, next) => {
     const me = await readSession<Session>(secret, (c.req.header("Authorization") ?? "").replace("Bearer ", ""));
@@ -58,15 +62,15 @@ export function createApp(db: Db, secret: string) {
     const b = await body(c), me = c.get("me"), role = text(b.role) as Role;
     if (!["scientist", "it", "clinic"].includes(role)) throw new Problem(400, "Unknown role");
     const clinic = role === "clinic" ? text(b.clinic) : undefined;
-    if (clinic && !CLINICS[clinic]) throw new Problem(400, "Unknown clinic");
+    if (clinic && !CLINICS[clinic]?.inside) throw new Problem(400, "Only doctors inside the hospital can sign in"); // outside clinics get a link instead
     return c.json({ token: await token({ lab: me.lab, role, clinic }), role, clinic });
   });
 
   const view = (s: Record<string, any>, role: Role) => ({
-    id: s.id, labNo: s.lab_no, test: TESTS[s.test]!.name, plate: TESTS[s.test]!.plate, machine: TESTS[s.test]!.machine, clinic: CLINICS[s.clinic]!.name, via: CLINICS[s.clinic]!.delivery,
-    urgent: s.urgent, stage: s.stage, since: s.stage_since, due: s.due_at, late: s.stage !== "read" && s.due_at !== null && s.due_at < s.now, loggedAt: s.logged_at, readAt: s.read_at, readBy: s.read_by,
+    id: s.id, labNo: s.lab_no, test: TESTS[s.test]!.name, plate: TESTS[s.test]!.plate, machine: TESTS[s.test]!.machine, clinic: CLINICS[s.clinic]!.name, inside: CLINICS[s.clinic]!.inside,
+    urgent: s.urgent, held: s.hold, stage: s.stage, since: s.stage_since, due: s.due_at, late: s.stage !== "read" && s.due_at !== null && s.due_at < s.now, loggedAt: s.logged_at, readAt: s.read_at, readBy: s.read_by,
     alert: s.told ? { told: s.told, level: s.level, since: s.opened_at } : null,
-    ...(role === "it" ? {} : { patient: s.patient, result: s.result, flag: s.flag }),
+    ...(role === "it" ? {} : { patient: s.patient, doctor: s.doctor, result: s.result, flag: s.flag }),
   });
 
   app.get("/board", async (c) => c.json(await act(c, async (lab, me) => {
@@ -78,13 +82,14 @@ export function createApp(db: Db, secret: string) {
     const [n] = await q(`select (select count(*)::int from outbox where sandbox_id=$1 and hop='lab') made, (select count(*)::int from outbox where sandbox_id=$1 and hop='lab' and status='waiting') waiting_lab,
       (select count(*)::int from outbox where sandbox_id=$1 and hop='clinic' and status='waiting') waiting_clinic, (select count(*)::int from inbox where sandbox_id=$1 and control_id like 'M%') received,
       (select coalesce(sum(repeats),0)::int from inbox where sandbox_id=$1) repeats, (select count(*)::int from specimens where sandbox_id=$1 and stage='read') read_count`, [box.id]);
-    const recent = mine ? [] : await q("select e.at, e.text, e.tone, s.lab_no from events e left join specimens s on s.id=e.specimen_id where e.sandbox_id=$1 order by e.id desc limit 14", [box.id]);
+    const recent = mine ? [] : await q("select e.at, e.text, e.tone, case when e.text like 'A paper form%' then null else s.lab_no end as lab_no from events e left join specimens s on s.id=e.specimen_id where e.sandbox_id=$1 order by e.id desc limit 14", [box.id]);
     // "Arrived, but the reply was lost" is waiting and received at once, so it must not be counted twice.
     const [both] = await q("select count(*)::int n from outbox o join inbox i on i.sandbox_id=o.sandbox_id and i.control_id=o.control_id where o.sandbox_id=$1 and o.hop='lab' and o.status='waiting'", [box.id]);
     return {
       clock: box.clock, speed: box.speed, role: me.role, clinic: me.clinic ? CLINICS[me.clinic] : null,
       links: { lab: box.lab_link, clinic: box.clinic_link, loseReplies: box.lose_replies },
       counts: { made: n!.made, received: n!.received, waitingLab: n!.waiting_lab, waitingClinic: n!.waiting_clinic, repeats: n!.repeats, read: n!.read_count, lost: n!.made - n!.received - (n!.waiting_lab - both!.n) },
+      send: { email: Boolean(outside.emails), text: Boolean(outside.texts) },
       specimens: rows.map((r) => view(r, me.role)), recent: recent.map((r) => ({ at: r.at, text: r.text, tone: r.tone, labNo: r.lab_no })),
     };
   })));
@@ -94,27 +99,54 @@ export function createApp(db: Db, secret: string) {
     const [a] = await q("select told, level, opened_at from alerts where specimen_id=$1 and closed_at is null", [s.id]);
     const events = await q("select at, text, tone from events where specimen_id=$1 order by id", [s.id]);
     const messages = me.role === "clinic" ? [] : await q("select hop, control_id, payload, status, attempts, last_error, created_at, done_at from outbox where specimen_id=$1 order by created_at", [s.id]);
-    const links = me.role === "scientist" ? await q("select created_at, expires_at, opened_at, wrong_codes, ended from links where specimen_id=$1 order by created_at desc", [s.id]) : [];
+    const links = me.role === "scientist" ? await q("select created_at, emailed, opened_at, wrong_codes, ended, expires_at < now() as over from links where specimen_id=$1 order by created_at desc", [s.id]) : [];
     if (me.role !== "it" && s.result) await lab.audit("Viewed a result", s.lab_no);
     return {
       ...view({ ...s, now: lab.box.clock, ...a }, me.role), events,
       messages: messages.map((m) => ({ hop: m.hop, controlId: m.control_id, status: m.status, attempts: m.attempts, error: m.last_error, at: m.created_at, doneAt: m.done_at,
         payload: me.role === "it" ? (m.hop === "lab" ? hidePrivate(m.payload) : "Hidden. This message holds a patient's result.") : m.payload })),
-      links: links.map((l) => ({ at: l.created_at, expires: l.expires_at, opened: l.opened_at, wrongCodes: l.wrong_codes, ended: l.ended })),
+      links: links.map((l) => ({ at: l.created_at, emailed: l.emailed, opened: l.opened_at, wrongCodes: l.wrong_codes, ended: l.ended ?? (l.over ? "Ended after 24 hours" : null) })),
     };
   })));
 
   app.post("/specimens/:id/release", async (c) => c.json(await act(c, async (lab, me) => { only(me, "scientist"); await lab.release(await sample(lab, me, c.req.param("id")!), "Duty scientist"); return { ok: true }; })));
   app.post("/specimens/:id/read", async (c) => c.json(await act(c, async (lab, me) => { only(me, "clinic"); await lab.markRead(await sample(lab, me, c.req.param("id")!), ACTOR(me)); return { ok: true }; })));
   app.post("/specimens/:id/phone", async (c) => c.json(await act(c, async (lab, me) => { only(me, "scientist"); const s = await sample(lab, me, c.req.param("id")!); await lab.event(s.id, "The lab phoned the clinic"); await lab.markRead(s, "Clinic, by phone"); return { ok: true }; })));
-  app.post("/specimens/:id/link", async (c) => c.json(await act(c, async (lab, me) => {
+  // Reception: a new paper form from an outside clinic, and typing it into the system.
+  app.post("/forms", async (c) => {
+    const b = await body(c), test = text(b.test), clinic = text(b.clinic);
+    if (!TESTS[test] || !CLINICS[clinic] || CLINICS[clinic]!.inside) throw new Problem(400, "Pick a test and an outside clinic");
+    return c.json(await act(c, async (lab, me) => {
+      only(me, "scientist");
+      const [n] = await lab.q("select count(*)::int n from specimens where sandbox_id=$1 and hold and stage <> 'read'", [lab.box.id]);
+      if (n!.n >= 8) throw new Problem(409, "You already have a few of your own samples on the go. Finish one first.");
+      return { id: await lab.arrive({ test, clinic, urgent: false, hold: true }) };
+    }));
+  });
+  app.post("/specimens/:id/enter", async (c) => c.json(await act(c, async (lab, me) => { only(me, "scientist"); await lab.enterForm(await sample(lab, me, c.req.param("id")!), "Reception"); return { ok: true }; })));
+
+  const linkFor = (c: Context<Env>, emailed: boolean) => act(c, async (lab, me) => {
     only(me, "scientist");
     const s = await sample(lab, me, c.req.param("id")!);
-    if (!["delivered", "read"].includes(s.stage) || CLINICS[s.clinic]!.delivery !== "link") throw new Problem(409, "This result doesn't go out by secure link");
+    if (!["delivered", "read"].includes(s.stage) || CLINICS[s.clinic]!.inside) throw new Problem(409, "This result doesn't go out by secure link");
+    if (emailed) {
+      const [n] = await lab.q("select count(*)::int n from links where emailed and made_at > now() - interval '1 day'");
+      if (n!.n >= 20) throw new Problem(429, "That's enough real emails for one day. Try again tomorrow.");
+    }
     if (s.stage === "delivered") await lab.q("update specimens set next_at=null where id=$1", [s.id]); // leave it for the visitor to open
-    await lab.event(s.id, "A new secure link was sent"); await lab.audit("Sent a new secure link", s.lab_no);
-    return lab.newLink(s);
-  })));
+    await lab.event(s.id, emailed ? "A secure link was emailed" : "A new secure link was sent"); await lab.audit(emailed ? "Emailed a secure link" : "Sent a new secure link", s.lab_no);
+    return { ...(await lab.newLink(s, emailed)), clinic: CLINICS[s.clinic]!.name };
+  });
+  app.post("/specimens/:id/link", async (c) => c.json(await linkFor(c, false)));
+  // A real email, and only ever to an address set on the server, so nobody can use the demo to mail strangers.
+  app.post("/specimens/:id/email", async (c) => {
+    const to = text((await body(c)).email).trim().toLowerCase();
+    if (!outside.emails) throw new Problem(409, "Real email isn't set up yet");
+    if (!outside.emails.allowed(to)) throw new Problem(403, "This demo only emails the test address set by its owner");
+    const { token, clinic } = await linkFor(c, true);
+    await outside.emails.send(to, token, clinic);
+    return c.json({ ok: true }); // the link itself goes only to the inbox
+  });
 
   app.post("/connections", async (c) => {
     const b = await body(c);

@@ -1,4 +1,4 @@
-import { CLINICS, ESCALATE_EVERY, FIRST_NAMES, LIMITS, LINK_MINUTES, MAX_WRONG_CODES, TELL, TESTS, readLimit, type Flag, type Stage } from "./catalog.ts";
+import { CLINICS, CODE_MINUTES, DOCTORS, ESCALATE_EVERY, FIRST_NAMES, LIMITS, LINK_HOURS, MAX_CODES, MAX_WRONG_CODES, TELL, TESTS, readLimit, type Flag, type Stage } from "./catalog.ts";
 import { randomCode, randomToken, same, seal, sha256, unseal } from "./crypto.ts";
 import type { Db, Query, Row } from "./db.ts";
 import { diagnosticReport } from "./fhir.ts";
@@ -70,27 +70,40 @@ class Lab {
     if (now >= this.box.next_arrival) await this.arrive();
     const due = await this.q("select * from specimens where sandbox_id=$1 and next_at <= $2 and stage <> 'read' order by next_at, lab_no", [this.box.id, now]);
     for (const s of due) {
-      if (s.stage === "received") {
+      if (s.stage === "form") await this.enterForm(s, "Reception");
+      else if (s.stage === "ordered") {
+        await this.move(s, "received", { next_at: now + this.between(2, 4) });
+        await this.event(s.id, "The sample reached the lab. The request was already on the computer.");
+      } else if (s.stage === "received") {
         const t = TESTS[s.test]!;
         await this.move(s, "testing", { next_at: now + this.between(...t.minutes) });
-        await this.event(s.id, `Started on the ${midway(t.machine)}`);
+        await this.event(s.id, `The lab put it on the ${midway(t.machine)}`);
       } else if (s.stage === "testing") await this.finish(s);
       else if (s.stage === "checking") await this.release(s, "Duty scientist");
-      else if (s.stage === "delivered") await this.markRead(s, CLINICS[s.clinic]!.delivery === "hospital" ? "Ward doctor" : "Clinic doctor");
+      else if (s.stage === "delivered") await this.markRead(s, CLINICS[s.clinic]!.inside ? `Doctor, ${CLINICS[s.clinic]!.name}` : "Clinic, by secure link");
     }
     await this.sendWaiting();
     await this.watch();
   }
 
+  /** "hold" is for a sample a visitor is following: it waits for them at each step a person would do. */
   async arrive(over: Partial<Row> = {}) {
     const b = this.box, test = over.test ?? this.pick([{ id: "UMCS", weight: 4 }, { id: "BCUL", weight: 3 }, { id: "WSWB", weight: 2 }, { id: "RPCR", weight: 3 }]).id;
-    const clinic = over.clinic ?? this.pick(Object.values(CLINICS)).id;
+    const clinic = CLINICS[over.clinic ?? this.pick(Object.values(CLINICS)).id]!, stage = clinic.inside ? "ordered" : "form", hold = over.hold ?? false;
     const s: Row = { id: uuid(), lab_no: `TEST-${b.next_no++}`, patient: `${FIRST_NAMES[this.between(0, FIRST_NAMES.length - 1)]} Example`, urgent: over.urgent ?? (test === "BCUL" || this.random() < 0.15) };
+    const doctor = DOCTORS[this.between(0, DOCTORS.length - 1)]!;
     b.next_arrival = b.clock + this.between(3, 6);
-    await this.q("insert into specimens (id, sandbox_id, lab_no, patient, test, clinic, urgent, stage, stage_since, next_at, due_at, logged_at) values ($1,$2,$3,$4,$5,$6,$7,'received',$8,$9,$10,$8)",
-      [s.id, b.id, s.lab_no, s.patient, test, clinic, s.urgent, b.clock, b.clock + this.between(2, 4), b.clock + LIMITS.received!]);
-    await this.event(s.id, `Logged at reception as ${s.lab_no}`);
+    await this.q("insert into specimens (id, sandbox_id, lab_no, patient, test, clinic, doctor, urgent, hold, stage, stage_since, next_at, due_at, logged_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$11)",
+      [s.id, b.id, s.lab_no, s.patient, test, clinic.id, doctor, s.urgent, hold, stage, b.clock, hold ? null : b.clock + this.between(2, 5), b.clock + LIMITS[stage]!]);
+    await this.event(s.id, clinic.inside ? `${doctor} in ${clinic.name} ordered it on the hospital system` : `A paper form and a sample arrived from ${clinic.name}`);
     return s.id as string;
+  }
+  /** Outside clinics can't order on the hospital system, so reception types their paper form in for them. */
+  async enterForm(s: Row, by: string) {
+    if (s.stage !== "form") throw new Problem(409, "This form is already in the system");
+    await this.move(s, "received", { next_at: this.box.clock + this.between(2, 4) });
+    await this.event(s.id, `${by} put the form into the hospital system as ${s.lab_no}`);
+    await this.audit("Put a paper form into the system", s.lab_no, by);
   }
 
   /** The machine writes its result and the message to send in one transaction. Either both exist or neither does. */
@@ -138,7 +151,7 @@ class Lab {
     if (await this.firstTime(m.controlId)) {
       if (s.stage !== "sending" && s.stage !== "testing") return buildAck(m.controlId, "AR", this.box.clock, "This sample already has a result");
       Object.assign(s, { result: m.result, flag: m.flag, tested_at: s.tested_at ?? this.box.clock });
-      await this.move(s, "checking", { next_at: this.box.clock + this.between(2, 5) });
+      await this.move(s, "checking", { next_at: s.hold ? null : this.box.clock + this.between(2, 5) });
       await this.event(s.id, "Reached the lab system");
     } else await this.event(s.id, "A repeat of the same message arrived and was ignored", "good");
     return buildAck(m.controlId, "AA", this.box.clock);
@@ -147,10 +160,10 @@ class Lab {
   async release(s: Row, by: string) {
     if (s.stage !== "checking") throw new Problem(409, "Only a result being checked can be released");
     const clinic = CLINICS[s.clinic]!;
-    s.via = clinic.delivery;
+    s.via = clinic.inside ? "hospital" : "link";
     await this.event(s.id, `Checked and released by ${midway(by)}`);
     await this.audit("Released a result", s.lab_no, by);
-    if (clinic.delivery === "link") {
+    if (!clinic.inside) {
       await this.newLink(s);
       await this.arrived(s, `Secure link sent to ${clinic.name}`);
     } else {
@@ -160,13 +173,13 @@ class Lab {
   }
   async deliver(m: Row) {
     const s = await this.specimen(m.specimen_id);
-    if (await this.firstTime(m.control_id)) await this.arrived(s, `Delivered to ${CLINICS[s.clinic]!.name}`);
+    if (await this.firstTime(m.control_id)) await this.arrived(s, `In the hospital system for ${CLINICS[s.clinic]!.name} to read`);
     else await this.event(s.id, "A repeat delivery arrived and was ignored", "good");
   }
   async arrived(s: Row, text: string) {
     const now = this.box.clock, limit = readLimit(s.flag as Flag, s.urgent);
     // Some pretend doctors are quick, and some never look. Those are the ones the alerts exist for.
-    const forgets = this.random() < (s.via === "link" ? 0.6 : 0.22);
+    const forgets = this.random() < (s.via === "link" ? 0.35 : 0.22) || s.hold;
     await this.move(s, "delivered", { next_at: forgets ? null : now + this.between(2, Math.max(4, Math.round(limit * 0.7))), due_at: now + limit });
     await this.event(s.id, text);
   }
@@ -198,13 +211,14 @@ class Lab {
 
   // ---- secure links
 
-  async newLink(s: Row) {
+  /** The link is only the first half. The code is made later, when somebody holding the link asks for it. */
+  async newLink(s: Row, emailed = false) {
     await this.q("update links set ended='Replaced by a newer link' where specimen_id=$1 and ended is null", [s.id]);
-    const token = randomToken(), code = randomCode();
-    const card = { labNo: s.lab_no, patient: s.patient, test: TESTS[s.test]!.name, result: s.result, flag: s.flag, clinic: CLINICS[s.clinic]!.name };
-    await this.q("insert into links (id, sandbox_id, specimen_id, token_hash, code_hash, sealed, created_at, expires_at) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-      [uuid(), this.box.id, s.id, await sha256(token), await sha256(`${token}:${code}`), await seal(token, card), this.box.clock, this.box.clock + LINK_MINUTES]);
-    return { token, code, minutes: LINK_MINUTES };
+    const token = randomToken();
+    const card = { labNo: s.lab_no, patient: s.patient, test: TESTS[s.test]!.name, result: s.result, flag: s.flag, clinic: CLINICS[s.clinic]!.name, doctor: s.doctor };
+    await this.q("insert into links (id, sandbox_id, specimen_id, token_hash, sealed, created_at, emailed) values ($1,$2,$3,$4,$5,$6,$7)",
+      [uuid(), this.box.id, s.id, await sha256(token), await seal(token, card), this.box.clock, emailed]);
+    return { token, hours: LINK_HOURS };
   }
 }
 
@@ -251,16 +265,45 @@ export async function setLink(lab: Lab, change: { lab_link?: boolean; clinic_lin
 }
 
 const NO_LINK = "That link and code don't match, or the link has ended.";
-/** Opening needs both halves: the link (sent one way) and the code (sent another). Five wrong codes end the link. */
-export async function openLink(db: Db, token: string, code: string) {
-  const [found] = await db.query("select sandbox_id from links where token_hash=$1", [await sha256(token)]);
+/** Texts and checks codes through a phone service. Without one, the demo shows the code on screen. */
+export interface Texts { phone: string; send(): Promise<void>; check(code: string): Promise<boolean> }
+const BY_TEXT = "by text"; // stands in for the hash when the phone service holds the code
+
+async function withLink<T>(db: Db, token: string, work: (lab: Lab, l: Row, s: Row) => Promise<T | string>) {
+  const hash = await sha256(token), [found] = await db.query("select sandbox_id from links where token_hash=$1", [hash]);
   if (!found) throw new Problem(404, NO_LINK);
-  const answer = await inLab(db, found.sandbox_id, "Clinic, by secure link", async (lab) => {
-    const [l] = await lab.q("select * from links where token_hash=$1", [await sha256(token)]);
+  const out = await inLab(db, found.sandbox_id, "Clinic, by secure link", async (lab) => {
+    const [l] = await lab.q("select *, expires_at < now() as over, coalesce(code_until < now(), true) as stale from links where token_hash=$1", [hash]);
     if (!l || l.ended) return NO_LINK;
-    if (lab.box.clock > l.expires_at) return "This link has expired. Ask the lab for a new one.";
-    const s = await lab.specimen(l.specimen_id);
-    if (!same(l.code_hash, await sha256(`${token}:${code}`))) {
+    if (l.over) return "This link has expired. Ask the lab for a new one.";
+    return work(lab, l, await lab.specimen(l.specimen_id));
+  });
+  // Thrown out here, after the commit, so that a wrong code is really counted.
+  if (typeof out === "string") throw new Problem(403, out);
+  return out as T;
+}
+
+/** Second step: a fresh six-digit code, good for ten minutes, to the phone the lab has on file. */
+export async function sendCode(db: Db, token: string, texts?: Texts) {
+  const out = await withLink(db, token, async (lab, l, s) => {
+    if (l.codes_sent >= MAX_CODES) return "That's too many codes for one link. Ask the lab for a new one.";
+    const real = l.emailed && texts, code = randomCode();
+    await lab.q("update links set code_hash=$2, code_until=now() + $3 * interval '1 minute', codes_sent=codes_sent+1 where id=$1", [l.id, real ? BY_TEXT : await sha256(`${token}:${code}`), CODE_MINUTES]);
+    await lab.event(s.id, "The clinic opened the link and was sent a code");
+    await lab.audit("Asked for a code", s.lab_no);
+    return real ? { phone: texts.phone, code: null } : { phone: "the clinic's phone", code };
+  });
+  if (out.code === null) await texts!.send();
+  return out;
+}
+
+/** Opening needs both halves: the link (sent by email) and the code (sent to the phone). Five wrong codes end the link. */
+export async function openLink(db: Db, token: string, code: string, texts?: Texts) {
+  const [held] = await db.query("select 1 as yes from links where token_hash=$1 and code_hash=$2 and ended is null and code_until > now()", [await sha256(token), BY_TEXT]);
+  const proven = held && texts ? await texts.check(code) : false;
+  return withLink(db, token, async (lab, l, s) => {
+    if (l.code_hash && l.stale) return "That code has run out. Ask for a new one.";
+    if (!l.code_hash || !(l.code_hash === BY_TEXT ? proven : same(l.code_hash, await sha256(`${token}:${code}`)))) {
       const locked = l.wrong_codes + 1 >= MAX_WRONG_CODES;
       await lab.q("update links set wrong_codes=wrong_codes+1, ended=$2 where id=$1", [l.id, locked ? "Too many wrong codes" : null]);
       await lab.audit(locked ? "Locked a link after too many wrong codes" : "Entered a wrong code", s.lab_no);
@@ -268,13 +311,10 @@ export async function openLink(db: Db, token: string, code: string) {
       return NO_LINK;
     }
     const card = await unseal(token, l.sealed);
-    if (l.opened_at === null) await lab.q("update links set opened_at=$2 where id=$1", [l.id, lab.box.clock]);
+    await lab.q("update links set opened_at=coalesce(opened_at, $2), code_hash=null where id=$1", [l.id, lab.box.clock]); // a code works once
     if (s.stage === "delivered") await lab.markRead(s, "Clinic, by secure link"); else await lab.audit("Opened a secure link again", s.lab_no);
     return card as Record<string, string>;
   });
-  // Thrown out here, after the commit, so that a wrong code is really counted.
-  if (typeof answer === "string") throw new Problem(403, answer);
-  return answer;
 }
 
 export async function checkAudit(q: Query, sandbox: string) {
