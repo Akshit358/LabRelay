@@ -2,6 +2,8 @@
 
 Follows every lab result from the machine to the doctor, like a parcel, and raises the alarm when one gets stuck.
 
+**Try it: https://labrelay-mu.vercel.app**
+
 Everything in it is made up: patients, clinics and results. It is a demonstration, not a medical device, and it has no link to any hospital or its systems.
 
 ## What it does
