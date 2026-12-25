@@ -15,7 +15,9 @@ const call = async (url: string, headers: Record<string, string>, body?: string)
   return null;
 };
 
-export function outsideWorld(env: Settings): Outside {
+export function outsideWorld(raw: Settings): Outside {
+  // A copied key often brings a space or a line break along.
+  const env: Settings = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v?.trim()]));
   const list = (env.TEST_EMAILS ?? "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
   const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const emails: Outside["emails"] = env.RESEND_API_KEY && env.SITE_URL && list.length ? {
@@ -34,6 +36,8 @@ export function outsideWorld(env: Settings): Outside {
   let texts: Texts | undefined;
   if (env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TEST_PHONE) {
     const to = env.TEST_PHONE;
+    // Says what is wrong without ever writing the token itself to the log.
+    if (env.NODE_ENV !== "test" && !/^[0-9a-f]{32}$/.test(env.TWILIO_AUTH_TOKEN)) console.warn(`TWILIO_AUTH_TOKEN doesn't look like an auth token: expected 32 characters of 0-9 and a-f, got ${env.TWILIO_AUTH_TOKEN.length}`);
     let service = env.TWILIO_VERIFY_SERVICE;
     /** Twilio makes a Verify service with a new account, so ask for it once instead of making someone copy its ID. */
     const base = async () => {
