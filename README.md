@@ -33,6 +33,10 @@ Everything in it is made up: patients, clinics and results. It is a demonstratio
 
 `npm run build:demo` makes a version that needs no server. Set `TEST_DATABASE_URL` to run the tests on a real Postgres.
 
+## Put it online
+
+On Vercel, `scripts/build-vercel.mjs` picks the version. With `POSTGRES_URL` or `DATABASE_URL` set, it builds the server version (run `migrations/` on the database first). Without one, it builds the version that runs in the browser.
+
 ## What it doesn't do yet
 
 - Choosing a role stands in for signing in. A real version needs staff accounts with two-step sign-in.
